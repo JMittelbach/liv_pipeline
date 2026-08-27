@@ -54,8 +54,9 @@ DESeq2 vergleicht danach die vorher festgelegten Bedingungen pro Zeitpunkt.
 `01_download_references.R` lädt und legt beide Referenzen unter
 `data/reference/` ab:
 
-- Virus: `AC_000008.1` als FASTA und GFF3 über NCBI. Das GFF3 wird in die
-  SAF-Datei `AC_000008.1.saf` für featureCounts umgewandelt.
+- Virus: `AC_000008.1` als FASTA und GFF3 über NCBI. Die dort vorhandenen
+  CDS-Abschnitte werden anhand ihrer Protein-IDs in die SAF-Datei
+  `AC_000008.1.saf` für featureCounts umgewandelt.
 - Human: `GCF_000001405.40` / GRCh38.p14 als komprimierte FASTA- und GTF-Datei
   vom NCBI-FTP-Server. Beide Dateien werden entpackt; aus dem GTF wird auch
   eine HISAT2-Spleißstellen-Datei erzeugt.

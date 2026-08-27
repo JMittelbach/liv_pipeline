@@ -102,7 +102,7 @@ if (!any(startsWith(gff_lines, "##gff-version"))) {
     stop("FEHLER: Heruntergeladene Virusannotation ist keine GFF3-Datei.", call. = FALSE)
 }
 
-# Convert NCBI exon features to the simple SAF format used by featureCounts.
+# Convert NCBI exon, CDS, or gene features to the SAF format used by featureCounts.
 data_lines <- gff_lines[nzchar(gff_lines) & !startsWith(gff_lines, "#")]
 fields <- strsplit(data_lines, "\t", fixed = TRUE)
 fields <- fields[lengths(fields) >= 9L]
@@ -138,17 +138,47 @@ if (length(exon_fields) && any(!is.na(exon_gene_id))) {
     attributes <- exon_attributes[use]
     gene_id <- exon_gene_id[use]
 } else {
-    # Fall back to whole-gene intervals if the record has no annotated exons.
-    count_fields <- fields[feature_type == "gene"]
-    if (!length(count_fields)) {
-        stop("FEHLER: In der Virus-GFF3 wurden keine zählbaren Gen-/Exon-Features gefunden.", call. = FALSE)
+    # Some compact viral records, including AC_000008.1, contain CDS features
+    # but no gene/exon rows. Repeated protein IDs represent split CDS segments.
+    count_fields <- fields[feature_type == "CDS"]
+    if (length(count_fields)) {
+        attributes <- vapply(count_fields, `[[`, character(1), 9L)
+        gene_id <- vapply(attributes, attribute_value, character(1), key = "protein_id")
+        missing_id <- is.na(gene_id) | !nzchar(gene_id)
+        gene_id[missing_id] <- vapply(
+            attributes[missing_id],
+            attribute_value,
+            character(1),
+            key = "Name"
+        )
+        missing_id <- is.na(gene_id) | !nzchar(gene_id)
+        gene_id[missing_id] <- sub(
+            "^cds-",
+            "",
+            vapply(
+                attributes[missing_id],
+                attribute_value,
+                character(1),
+                key = "ID"
+            )
+        )
+    } else {
+        # Final fallback for records that provide only whole-gene intervals.
+        count_fields <- fields[feature_type == "gene"]
+        if (!length(count_fields)) {
+            stop("FEHLER: In der Virus-GFF3 wurden keine zählbaren Exon-, CDS- oder Gen-Features gefunden.", call. = FALSE)
+        }
+        attributes <- vapply(count_fields, `[[`, character(1), 9L)
+        gene_id <- vapply(attributes, attribute_value, character(1), key = "ID")
+        gene_id <- sub("^gene-", "", gene_id)
     }
-    attributes <- vapply(count_fields, `[[`, character(1), 9L)
-    gene_id <- vapply(attributes, attribute_value, character(1), key = "ID")
-    gene_id <- sub("^gene-", "", gene_id)
 }
 
 gene_name <- vapply(attributes, attribute_value, character(1), key = "gene")
+missing_name <- is.na(gene_name) | !nzchar(gene_name)
+product_name <- vapply(attributes, attribute_value, character(1), key = "product")
+use_product <- missing_name & !is.na(product_name) & nzchar(product_name)
+gene_name[use_product] <- product_name[use_product]
 missing_name <- is.na(gene_name) | !nzchar(gene_name)
 gene_name[missing_name] <- gene_id[missing_name]
 
