@@ -1,0 +1,22 @@
+# Pipeline outputs are created only when the workflow is run.
+results/
+logs/
+data/reference/
+
+# Keep raw sequencing data and reference indices out of version control.
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+*.bam
+*.bai
+*.cram
+*.crai
+*.ht2
+*.ht2l
+
+!data/raw/.gitkeep
+metadata/samples.tsv
+!metadata/.gitkeep
+
+.DS_Store

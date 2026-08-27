@@ -1,0 +1,19 @@
+name: LIV
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - curl>=8
+  - gzip
+  - python>=3.10
+  - fastqc>=0.12
+  - multiqc>=1.20
+  - fastp>=0.23
+  - hisat2>=2.2.1
+  - samtools>=1.20
+  - subread>=2.0.6
+  - r-base>=4.3
+  - bioconductor-deseq2>=1.42
+  - bioconductor-summarizedexperiment>=1.32
+  - r-ggplot2>=3.5
+  - r-ggrepel>=0.9
