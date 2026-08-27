@@ -148,6 +148,12 @@ Lehr-Standardwerte und sollten für eine echte Studie vorab biologisch begründe
 und im Methodenabschnitt festgelegt werden. Die normalisierten Matrizen liegen je Zweig in
 `normalized_counts.tsv`.
 
+Bei sehr kleinen Genomen kann DESeq2 manchmal keine stabile gemeinsame
+Dispersionskurve bestimmen. In genau diesem dokumentierten Spezialfall
+verwendet die Pipeline automatisch die von DESeq2 empfohlenen genweisen
+Dispersionsschätzungen und meldet dies in der Konsole. Andere DESeq2-Fehler
+werden weiterhin nicht verborgen, sondern stoppen den Lauf.
+
 ## Was für eine Publikation noch geprüft werden muss
 
 Technische QC, Trimming, Human-Depletion, beide Alignments, Count-Matrizen,
@@ -217,7 +223,8 @@ conda activate LIV
 
 `setup.sh` erstellt die Conda-Umgebung `LIV` und installiert R, HISAT2,
 FastQC, fastp, samtools, featureCounts, MultiQC und die benötigten Bioconductor-
-Pakete. Danach muss die Umgebung in jedem neuen Terminal mit
+Pakete. Am Ende prüft ein kurzer Selbsttest zusätzlich Java/FastQC sowie die
+wichtigsten R-Pakete. Danach muss die Umgebung in jedem neuen Terminal mit
 `conda activate LIV` aktiviert werden. Wenn `conda` noch nicht bekannt ist,
 beendet `setup.sh` sich mit einer deutschen Anleitung; typischerweise hilft
 `conda init zsh` und das Öffnen eines neuen Terminalfensters. Falls Conda

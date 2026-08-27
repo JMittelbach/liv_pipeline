@@ -65,6 +65,52 @@ resolve_gene_names <- function(gene_ids, gene_names) {
     as.character(gene_names)
 }
 
+# Very small genomes can contain too few differently dispersed genes for a
+# stable mean-dispersion trend. In that specific DESeq2 error case, use the
+# gene-wise estimates recommended by DESeq2 and keep all other errors fatal.
+fit_deseq_model <- function(dds, size_factor_type, test = "Wald", reduced = NULL) {
+    tryCatch(
+        {
+            fitted <- if (identical(test, "LRT")) {
+                DESeq(
+                    dds,
+                    test = "LRT",
+                    reduced = reduced,
+                    sfType = size_factor_type,
+                    quiet = TRUE
+                )
+            } else {
+                DESeq(dds, sfType = size_factor_type, quiet = TRUE)
+            }
+            metadata(fitted)$liv_gene_wise_dispersion <- FALSE
+            fitted
+        },
+        error = function(condition) {
+            expected_message <- paste(
+                "all gene-wise dispersion estimates are within 2 orders",
+                "of magnitude"
+            )
+            if (!grepl(expected_message, conditionMessage(condition), fixed = TRUE)) {
+                stop(condition)
+            }
+            log_message(
+                "DESeq2-Dispersionskurve nicht bestimmbar; ",
+                "verwende die empfohlenen genweisen Schätzungen."
+            )
+            dds <- estimateSizeFactors(dds, type = size_factor_type)
+            dds <- estimateDispersionsGeneEst(dds, quiet = TRUE)
+            dispersions(dds) <- mcols(dds)$dispGeneEst
+            fitted <- if (identical(test, "LRT")) {
+                nbinomLRT(dds, reduced = reduced, quiet = TRUE)
+            } else {
+                nbinomWaldTest(dds, quiet = TRUE)
+            }
+            metadata(fitted)$liv_gene_wise_dispersion <- TRUE
+            fitted
+        }
+    )
+}
+
 # Export matrices as simple tab-separated files for teaching and downstream tools.
 write_count_matrix <- function(count_matrix, path, gene_names = NULL) {
     labels <- resolve_gene_names(rownames(count_matrix), gene_names)
@@ -265,7 +311,10 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
     )
     keep <- rowSums(counts(dds) >= config$min_count) >= config$min_samples
     if (!any(keep)) stopf("FEHLER: Keine %s-Gene haben den Count-Filter bestanden.", label)
-    dds <- DESeq(dds[keep, , drop = FALSE], sfType = size_factor_type, quiet = TRUE)
+    dds <- fit_deseq_model(
+        dds[keep, , drop = FALSE],
+        size_factor_type = size_factor_type
+    )
     dds_gene_names <- resolve_gene_names(rownames(dds), gene_names)
 
     write.table(
@@ -341,12 +390,11 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         colData = design_samples,
         design = ~ condition * timepoint
     )
-    dds_lrt <- DESeq(
+    dds_lrt <- fit_deseq_model(
         dds_lrt,
+        size_factor_type = size_factor_type,
         test = "LRT",
-        reduced = ~ condition + timepoint,
-        sfType = size_factor_type,
-        quiet = TRUE
+        reduced = ~ condition + timepoint
     )
     lrt_result <- results(dds_lrt, alpha = config$alpha)
     write_result_table(
@@ -366,7 +414,14 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         sep = "\t", quote = FALSE, row.names = FALSE
     )
 
-    vst_data <- varianceStabilizingTransformation(dds, blind = FALSE)
+    gene_wise_only <- isTRUE(metadata(dds)$liv_gene_wise_dispersion)
+    # A log2 normalized transform remains available when no dispersion trend
+    # exists; otherwise use the usual variance-stabilizing transformation.
+    vst_data <- if (gene_wise_only) {
+        normTransform(dds)
+    } else {
+        varianceStabilizingTransformation(dds, blind = FALSE)
+    }
     if (nrow(vst_data) >= 2L) {
         pdf(file.path(plots_dir, "PCA_samples.pdf"), width = 7, height = 5)
         print(plotPCA(
@@ -377,7 +432,22 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         dev.off()
     }
     pdf(file.path(plots_dir, "dispersion_estimates.pdf"))
-    plotDispEsts(dds)
+    if (gene_wise_only) {
+        normalized_means <- rowMeans(counts(dds, normalized = TRUE))
+        plot(
+            normalized_means,
+            dispersions(dds),
+            log = "xy",
+            pch = 16,
+            cex = 0.65,
+            col = "#2C7BB6",
+            xlab = "Mean normalized count",
+            ylab = "Gene-wise dispersion",
+            main = "Gene-wise dispersion estimates"
+        )
+    } else {
+        plotDispEsts(dds)
+    }
     dev.off()
 
     saveRDS(dds, file.path(output_dir, "dds_group.rds"))
