@@ -32,7 +32,7 @@ fi
 
 if [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
     printf 'Apple Silicon erkannt; verwende die aufgelösten conda-Pakete für arm64.\n'
-    printf 'Falls ein Bioconda-Paket nicht verfügbar ist, siehe den Apple-Silicon-Hinweis im README.\n'
+    printf 'Falls ein Bioconda-Paket nicht verfügbar ist, beachte die folgende Fehlermeldung.\n'
 fi
 
 print_conda_failure_hint() {

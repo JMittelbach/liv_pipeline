@@ -21,7 +21,8 @@ step_names <- c(
     "08_alignment_qc.R",
     "09_featurecounts.R",
     "10_deseq2.R",
-    "11_multiqc.R"
+    "11_multiqc.R",
+    "12_results_guide.R"
 )
 rscript <- file.path(R.home("bin"), "Rscript")
 
