@@ -38,23 +38,68 @@ config <- list(
     strandedness = 0L,
 
     condition_levels = c("mock_infected", "WT", "UBM2", "UBM5"),
+    # The supplied filenames contain two timepoints. Add a third value here
+    # only when the corresponding FASTQ pairs really exist in data/raw.
     timepoint_levels = c("08hpi", "24hpi"),
     expected_replicates = 3L,
 
-    # Mock samples remain in the count matrix but are excluded from viral DE.
-    analysis_conditions = c("WT", "UBM2", "UBM5"),
-    comparison_pairs = list(
-        c("UBM2", "WT"),
-        c("UBM5", "WT")
+    # DESeq2 direct model:
+    #   ~ deseq_covariates + group
+    # where group is the condition-by-timepoint combination. This tests, for
+    # example, UBM2 versus WT specifically at 08hpi without mixing timepoints.
+    # Leave empty unless a real blocking variable is known. The currently
+    # available "replicate" column may be used only if replicate 1/2/3 denotes
+    # matched experimental blocks across groups, not merely independent repeats.
+    deseq_covariates = character(),
+    # Global time-course LRT, if TRUE:
+    #   full    ~ deseq_covariates + condition * timepoint
+    #   reduced ~ deseq_covariates + condition + timepoint
+    run_interaction_lrt = TRUE,
+
+    # Mock samples remain in both raw matrices but are excluded from viral DE.
+    virus_analysis_conditions = c("WT", "UBM2", "UBM5"),
+    # Each entry defines numerator versus denominator at selected timepoints.
+    # To test only one timepoint, use for example timepoints = "08hpi".
+    virus_contrasts = list(
+        list(
+            numerator = "UBM2",
+            denominator = "WT",
+            timepoints = c("08hpi", "24hpi")
+        ),
+        list(
+            numerator = "UBM5",
+            denominator = "WT",
+            timepoints = c("08hpi", "24hpi")
+        )
     ),
     # Host DE uses all four conditions, with mock as its reference condition.
     human_analysis_conditions = c("mock_infected", "WT", "UBM2", "UBM5"),
-    human_comparison_pairs = list(
-        c("WT", "mock_infected"),
-        c("UBM2", "mock_infected"),
-        c("UBM5", "mock_infected"),
-        c("UBM2", "WT"),
-        c("UBM5", "WT")
+    human_contrasts = list(
+        list(
+            numerator = "WT",
+            denominator = "mock_infected",
+            timepoints = c("08hpi", "24hpi")
+        ),
+        list(
+            numerator = "UBM2",
+            denominator = "mock_infected",
+            timepoints = c("08hpi", "24hpi")
+        ),
+        list(
+            numerator = "UBM5",
+            denominator = "mock_infected",
+            timepoints = c("08hpi", "24hpi")
+        ),
+        list(
+            numerator = "UBM2",
+            denominator = "WT",
+            timepoints = c("08hpi", "24hpi")
+        ),
+        list(
+            numerator = "UBM5",
+            denominator = "WT",
+            timepoints = c("08hpi", "24hpi")
+        )
     ),
 
     # Count filtering, statistical significance, and plot/DEG cut-offs.

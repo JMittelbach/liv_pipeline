@@ -268,13 +268,40 @@ write_volcano <- function(result, path, comparison_name, gene_names = NULL) {
     invisible(path)
 }
 
+assert_estimable_model <- function(formula, data, label) {
+    model <- model.matrix(formula, data = data)
+    model_rank <- qr(model)$rank
+    if (model_rank < ncol(model)) {
+        stopf(
+            "FEHLER: Das %s-Modell ist nicht vollen Ranges. Kovariate ist vermutlich mit Bedingung/Zeitpunkt konfundiert: %s",
+            label, paste(deparse(formula), collapse = " ")
+        )
+    }
+    if (nrow(model) - model_rank <= 0L) {
+        stopf("FEHLER: Das %s-Modell hat keine Residual-Freiheitsgrade.", label)
+    }
+    invisible(model)
+}
+
 run_deseq <- function(count_matrix, label, analysis_conditions,
-                      comparison_pairs, size_factor_type, gene_names = NULL) {
+                      contrasts, size_factor_type, gene_names = NULL) {
     output_dir <- file.path(config$deseq2_dir, label)
     tables_dir <- file.path(output_dir, "tables")
     plots_dir <- file.path(output_dir, "plots")
     ensure_dir(tables_dir)
     ensure_dir(plots_dir)
+
+    # Remove direct-contrast files from earlier configurations so a rerun does
+    # not leave obsolete timepoints or comparisons beside the current results.
+    stale_contrast_files <- c(
+        list.files(tables_dir, pattern = "_at_.*[.]tsv$", full.names = TRUE),
+        list.files(
+            plots_dir,
+            pattern = "^(volcano_|MA_).+_at_.+[.](pdf|png)$",
+            full.names = TRUE
+        )
+    )
+    if (length(stale_contrast_files)) file.remove(stale_contrast_files)
 
     design_samples <- samples[
         samples$condition %in% analysis_conditions,
@@ -289,6 +316,14 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         design_samples$timepoint,
         levels = config$timepoint_levels
     )
+    # Optional covariates are categorical blocking factors. They are never
+    # inferred automatically because an incorrect batch term can remove signal.
+    for (covariate in config$deseq_covariates) {
+        design_samples[[covariate]] <- factor(design_samples[[covariate]])
+        if (nlevels(design_samples[[covariate]]) < 2L) {
+            stopf("FEHLER: Kovariate '%s' hat im %s-Zweig weniger als zwei Level.", covariate, label)
+        }
+    }
     observed <- with(design_samples, table(condition, timepoint))
     if (any(observed != config$expected_replicates)) {
         stopf("FEHLER: Das %s-DESeq2-Design ist unvollständig.", label)
@@ -304,10 +339,12 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         interaction(design_samples$condition, design_samples$timepoint, sep = "__"),
         levels = group_levels
     )
+    direct_formula <- reformulate(c(config$deseq_covariates, "group"))
+    assert_estimable_model(direct_formula, design_samples, paste0(label, "-Direktvergleich"))
     dds <- DESeqDataSetFromMatrix(
         countData = selected_counts,
         colData = design_samples,
-        design = ~ group
+        design = direct_formula
     )
     keep <- rowSums(counts(dds) >= config$min_count) >= config$min_samples
     if (!any(keep)) stopf("FEHLER: Keine %s-Gene haben den Count-Filter bestanden.", label)
@@ -317,25 +354,29 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
     )
     dds_gene_names <- resolve_gene_names(rownames(dds), gene_names)
 
+    design_export <- data.frame(
+        sample_id = rownames(design_samples),
+        condition = design_samples$condition,
+        timepoint = design_samples$timepoint,
+        replicate = design_samples$replicate,
+        group = design_samples$group,
+        check.names = FALSE
+    )
     write.table(
-        data.frame(sample_id = rownames(design_samples),
-                   condition = design_samples$condition,
-                   timepoint = design_samples$timepoint,
-                   group = design_samples$group,
-                   check.names = FALSE),
+        design_export,
         file.path(tables_dir, "design_samples.tsv"),
         sep = "\t", quote = FALSE, row.names = FALSE
     )
 
-    # Each pair is numerator versus denominator at both timepoints.
+    # Each configured contrast is evaluated only at its selected timepoints.
     deg_summary <- list()
-    for (pair in comparison_pairs) {
-        numerator <- pair[[1L]]
-        denominator <- pair[[2L]]
+    for (contrast_config in contrasts) {
+        numerator <- contrast_config$numerator
+        denominator <- contrast_config$denominator
         if (!all(c(numerator, denominator) %in% analysis_conditions)) {
             stopf("FEHLER: Ungültiger %s-Kontrast: %s gegen %s", label, numerator, denominator)
         }
-        for (timepoint in config$timepoint_levels) {
+        for (timepoint in contrast_config$timepoints) {
             result_name <- paste0(numerator, "_vs_", denominator, "_at_", timepoint)
             result <- results(
                 dds,
@@ -384,24 +425,58 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
         )
     }
 
-    # The interaction LRT tests whether condition effects change over time.
-    dds_lrt <- DESeqDataSetFromMatrix(
-        countData = selected_counts[keep, , drop = FALSE],
-        colData = design_samples,
-        design = ~ condition * timepoint
+    interaction_full_formula <- reformulate(
+        c(config$deseq_covariates, "condition * timepoint")
     )
-    dds_lrt <- fit_deseq_model(
-        dds_lrt,
-        size_factor_type = size_factor_type,
-        test = "LRT",
-        reduced = ~ condition + timepoint
+    interaction_reduced_formula <- reformulate(
+        c(config$deseq_covariates, "condition", "timepoint")
     )
-    lrt_result <- results(dds_lrt, alpha = config$alpha)
-    write_result_table(
-        lrt_result,
-        file.path(tables_dir, "global_condition_by_timepoint_LRT.tsv"),
-        resolve_gene_names(rownames(lrt_result), gene_names)
+    model_lines <- c(
+        paste0("direct_model\t", paste(deparse(direct_formula), collapse = " ")),
+        paste0("covariates_used\t", if (length(config$deseq_covariates)) {
+            paste(config$deseq_covariates, collapse = ",")
+        } else {
+            "none"
+        }),
+        paste0("interaction_lrt_enabled\t", config$run_interaction_lrt),
+        paste0("interaction_full_model\t", paste(deparse(interaction_full_formula), collapse = " ")),
+        paste0("interaction_reduced_model\t", paste(deparse(interaction_reduced_formula), collapse = " "))
     )
+    writeLines(model_lines, file.path(tables_dir, "DESeq2_models.txt"))
+
+    # The optional interaction LRT tests whether condition effects change over time.
+    dds_lrt <- NULL
+    if (isTRUE(config$run_interaction_lrt)) {
+        assert_estimable_model(
+            interaction_full_formula,
+            design_samples,
+            paste0(label, "-Interaktions-LRT")
+        )
+        dds_lrt <- DESeqDataSetFromMatrix(
+            countData = selected_counts[keep, , drop = FALSE],
+            colData = design_samples,
+            design = interaction_full_formula
+        )
+        dds_lrt <- fit_deseq_model(
+            dds_lrt,
+            size_factor_type = size_factor_type,
+            test = "LRT",
+            reduced = interaction_reduced_formula
+        )
+        lrt_result <- results(dds_lrt, alpha = config$alpha)
+        write_result_table(
+            lrt_result,
+            file.path(tables_dir, "global_condition_by_timepoint_LRT.tsv"),
+            resolve_gene_names(rownames(lrt_result), gene_names)
+        )
+    } else {
+        stale_lrt_files <- c(
+            file.path(tables_dir, "global_condition_by_timepoint_LRT.tsv"),
+            file.path(tables_dir, "global_condition_by_timepoint_LRT.significant.tsv"),
+            file.path(output_dir, "dds_interaction_lrt.rds")
+        )
+        file.remove(stale_lrt_files[file.exists(stale_lrt_files)])
+    }
 
     write_count_matrix(
         counts(dds, normalized = TRUE),
@@ -451,7 +526,9 @@ run_deseq <- function(count_matrix, label, analysis_conditions,
     dev.off()
 
     saveRDS(dds, file.path(output_dir, "dds_group.rds"))
-    saveRDS(dds_lrt, file.path(output_dir, "dds_interaction_lrt.rds"))
+    if (!is.null(dds_lrt)) {
+        saveRDS(dds_lrt, file.path(output_dir, "dds_interaction_lrt.rds"))
+    }
     log_message(label, "-DESeq2-Analyse abgeschlossen: ", output_dir)
 }
 
@@ -483,14 +560,14 @@ run_deseq(
     human_counts,
     "human",
     config$human_analysis_conditions,
-    config$human_comparison_pairs,
+    config$human_contrasts,
     config$human_size_factor_type
 )
 run_deseq(
     virus_counts,
     "virus",
-    config$analysis_conditions,
-    config$comparison_pairs,
+    config$virus_analysis_conditions,
+    config$virus_contrasts,
     config$virus_size_factor_type,
     virus_gene_names
 )

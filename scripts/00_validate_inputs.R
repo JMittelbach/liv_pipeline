@@ -49,9 +49,14 @@ memory_gb <- memory_value * switch(memory_unit, K = 1 / 1024^2, M = 1 / 1024, G 
 if (config$threads * memory_gb > config$ram_budget_gb * 0.75) {
     stop("FEHLER: samtools-Sortierpuffer überschreitet 75 % des RAM-Budgets; Parameter reduzieren.", call. = FALSE)
 }
-logical_settings <- c(config$hisat2_memory_map, config$verbose_commands, config$verbose_samples)
-if (!is.logical(logical_settings) || anyNA(logical_settings)) {
-    stop("FEHLER: hisat2_memory_map, verbose_commands und verbose_samples müssen TRUE/FALSE sein.", call. = FALSE)
+logical_settings <- c(
+    config$hisat2_memory_map,
+    config$verbose_commands,
+    config$verbose_samples,
+    config$run_interaction_lrt
+)
+if (length(logical_settings) != 4L || !is.logical(logical_settings) || anyNA(logical_settings)) {
+    stop("FEHLER: HISAT2-, Log- und LRT-Schalter müssen TRUE/FALSE sein.", call. = FALSE)
 }
 if (length(config$strandedness) != 1L || !config$strandedness %in% 0:2) {
     stop("FEHLER: strandedness muss 0, 1 oder 2 sein.", call. = FALSE)
@@ -116,23 +121,73 @@ if (any(table(factor(design_key, levels = expected_keys)) !=
 if (anyDuplicated(paste(design_key, samples$replicate, sep = "__"))) {
     stop("FEHLER: Replikatbezeichnungen sind innerhalb einer Designgruppe doppelt.", call. = FALSE)
 }
-if (!all(config$analysis_conditions %in% config$condition_levels) ||
-        "mock_infected" %in% config$analysis_conditions) {
-    stop("FEHLER: analysis_conditions darf nur infizierte Bedingungen enthalten.", call. = FALSE)
+if (!is.character(config$deseq_covariates) || anyNA(config$deseq_covariates) ||
+        anyDuplicated(config$deseq_covariates)) {
+    stop("FEHLER: deseq_covariates muss ein eindeutiger Zeichenvektor sein.", call. = FALSE)
 }
-for (pair in config$comparison_pairs) {
-    if (length(pair) != 2L || !all(pair %in% config$analysis_conditions)) {
-        stop("FEHLER: Jedes Virus-Vergleichspaar muss zwei analysis_conditions enthalten.", call. = FALSE)
+allowed_covariates <- setdiff(
+    expected_columns,
+    c("sample_id", "condition", "timepoint", "fastq_r1", "fastq_r2")
+)
+if (any(!config$deseq_covariates %in% allowed_covariates)) {
+    stopf(
+        "FEHLER: Unbekannte DESeq2-Kovariate. Derzeit verfügbar: %s",
+        paste(allowed_covariates, collapse = ", ")
+    )
+}
+if (isTRUE(config$run_interaction_lrt) && length(config$timepoint_levels) < 2L) {
+    stop("FEHLER: Der Interaktions-LRT benötigt mindestens zwei Zeitpunkte.", call. = FALSE)
+}
+
+validate_contrasts <- function(contrasts, conditions, label) {
+    if (!is.list(contrasts) || !length(contrasts)) {
+        stopf("FEHLER: %s_contrasts muss mindestens einen Kontrast enthalten.", label)
     }
+    result_names <- character()
+    for (index in seq_along(contrasts)) {
+        contrast <- contrasts[[index]]
+        required <- c("numerator", "denominator", "timepoints")
+        if (!is.list(contrast) || !all(required %in% names(contrast))) {
+            stopf(
+                "FEHLER: %s-Kontrast %s benötigt numerator, denominator und timepoints.",
+                label, index
+            )
+        }
+        numerator <- contrast$numerator
+        denominator <- contrast$denominator
+        timepoints <- contrast$timepoints
+        if (length(numerator) != 1L || length(denominator) != 1L ||
+                !is.character(numerator) || !is.character(denominator) ||
+                is.na(numerator) || is.na(denominator) ||
+                numerator == denominator ||
+                !all(c(numerator, denominator) %in% conditions)) {
+            stopf("FEHLER: Ungültige Bedingungen in %s-Kontrast %s.", label, index)
+        }
+        if (!is.character(timepoints) || !length(timepoints) ||
+                anyNA(timepoints) || anyDuplicated(timepoints) ||
+                any(!timepoints %in% config$timepoint_levels)) {
+            stopf("FEHLER: Ungültige timepoints in %s-Kontrast %s.", label, index)
+        }
+        result_names <- c(
+            result_names,
+            paste0(numerator, "_vs_", denominator, "_at_", timepoints)
+        )
+    }
+    if (anyDuplicated(result_names)) {
+        stopf("FEHLER: %s_contrasts erzeugt doppelte Ergebnisnamen.", label)
+    }
+    invisible(result_names)
 }
+
+if (!all(config$virus_analysis_conditions %in% config$condition_levels) ||
+        "mock_infected" %in% config$virus_analysis_conditions) {
+    stop("FEHLER: virus_analysis_conditions darf nur infizierte Bedingungen enthalten.", call. = FALSE)
+}
+validate_contrasts(config$virus_contrasts, config$virus_analysis_conditions, "virus")
 if (!identical(config$human_analysis_conditions, config$condition_levels)) {
     stop("FEHLER: human_analysis_conditions muss alle condition_levels in derselben Reihenfolge enthalten.", call. = FALSE)
 }
-for (pair in config$human_comparison_pairs) {
-    if (length(pair) != 2L || !all(pair %in% config$human_analysis_conditions)) {
-        stop("FEHLER: Jedes Human-Vergleichspaar muss zwei Bedingungslevel enthalten.", call. = FALSE)
-    }
-}
+validate_contrasts(config$human_contrasts, config$human_analysis_conditions, "human")
 
 fastqs <- sample_fastq_paths(samples, context$project_dir)
 all_fastqs <- c(fastqs$r1, fastqs$r2)

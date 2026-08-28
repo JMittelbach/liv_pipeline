@@ -108,10 +108,12 @@ und `samtools_sort_memory` in der Parameterdatei weiter reduzieren.
 | `virus_accession` | `AC_000008.1` | NCBI-Virusreferenz für Download und HISAT2 |
 | `human_assembly` | `GCF_000001405.40` | Host-Assembly-ID; Quellenfelder in `parameters.R` gemeinsam ändern |
 | `human_ftp_base` / `*_source` | GRCh38.p14 NCBI-FTP | Host-FASTA/GTF-Quelle; bei anderer Assembly gemeinsam anpassen |
-| `analysis_conditions` | `WT`, `UBM2`, `UBM5` | Virus-DE-Bedingungen; Mock bleibt in der Rohmatrix |
-| `comparison_pairs` | `UBM2 vs WT`, `UBM5 vs WT` | Virus-Kontraste je Zeitpunkt |
+| `deseq_covariates` | leer | optionale bekannte Blockfaktoren; `replicate` nur bei tatsächlich gepaarten Blöcken verwenden |
+| `run_interaction_lrt` | `TRUE` | globaler Test, ob sich Bedingungseffekte zwischen Zeitpunkten ändern |
+| `virus_analysis_conditions` | `WT`, `UBM2`, `UBM5` | Virus-DE-Bedingungen; Mock bleibt in der Rohmatrix |
+| `virus_contrasts` | UBM2/UBM5 gegen WT bei 08/24 hpi | explizite Virusvergleiche samt Zeitpunkten |
 | `human_analysis_conditions` | alle vier Bedingungen | Bedingungen für die Host-DESeq2-Modellierung |
-| `human_comparison_pairs` | gegen Mock sowie UBM2/UBM5 gegen WT | Host-Kontraste je Zeitpunkt |
+| `human_contrasts` | gegen Mock sowie UBM2/UBM5 gegen WT bei 08/24 hpi | explizite Humanvergleiche samt Zeitpunkten |
 | `min_count` | `10L` | Count-Filter für DESeq2 |
 | `min_samples` | `3L` | Anzahl Samples für den Count-Filter |
 | `alpha` | `0.05` | Signifikanzniveau |
@@ -119,6 +121,70 @@ und `samtools_sort_memory` in der Parameterdatei weiter reduzieren.
 | `volcano_top_labels` | `10L` | Anzahl automatisch beschrifteter Top-Gene pro Volcano-Plot |
 | `human_size_factor_type` | `ratio` | Standard-DESeq2-Normalisierung für Host-Counts |
 | `virus_size_factor_type` | `poscounts` | robuste DESeq2-Normalisierung für sparse virale Counts |
+
+### Gewünschte Vergleiche auswählen
+
+Die gelieferten Dateinamen enthalten **zwei** Zeitpunkte: `08hpi` und `24hpi`.
+Es gibt in der aktuell beschriebenen Dateiliste keinen dritten Zeitpunkt. Falls
+später tatsächlich ein dritter Zeitpunkt geliefert wird, muss er zu
+`timepoint_levels` ergänzt werden und für jede Bedingung drei vollständige
+R1/R2-Replikate besitzen.
+
+Jeder DE-Vergleich steht ausdrücklich mit Zähler, Nenner und Zeitpunkt in
+`parameters.R`. Beispielsweise führt diese Einstellung nur den viralen
+Vergleich UBM2 gegen WT bei 08hpi aus:
+
+```r
+virus_contrasts = list(
+    list(
+        numerator = "UBM2",
+        denominator = "WT",
+        timepoints = "08hpi"
+    )
+)
+```
+
+`numerator = "UBM2"` bedeutet: Ein positiver log2-Fold-Change ist in UBM2
+höher als in WT. Mehrere Zeitpunkte können mit
+`timepoints = c("08hpi", "24hpi")` angegeben werden. Die Humanvergleiche
+werden genauso unter `human_contrasts` eingestellt. Ungültige Bedingungen,
+Zeitpunkte oder doppelte Kontraste stoppen die Pipeline mit einer deutschen
+Fehlermeldung.
+
+### Verwendetes statistisches Modell und mögliche Störfaktoren
+
+Für die direkten Vergleiche verwendet DESeq2 das Modell
+`~ deseq_covariates + group`. `group` ist intern die Kombination aus Bedingung
+und Zeitpunkt. Dadurch wird beispielsweise UBM2 gegen WT **innerhalb von
+08hpi** verglichen; 08hpi und 24hpi werden dabei nicht vermischt.
+
+Zusätzlich testet der optionale Interaktions-LRT:
+
+```text
+full:    ~ deseq_covariates + condition * timepoint
+reduced: ~ deseq_covariates + condition + timepoint
+```
+
+Dieser globale Test fragt, ob sich der Effekt einer Bedingung zwischen den
+Zeitpunkten verändert. Die tatsächlich verwendeten Formeln werden für Human
+und Virus jeweils als `DESeq2_models.txt` mit den Ergebnissen gespeichert.
+
+Aus den derzeitigen Dateinamen sind nur `condition`, `timepoint` und
+`replicate` als biologische Metadaten sicher ableitbar. Standardmäßig wird
+**keine** zusätzliche Kovariate verwendet. `replicate` bezeichnet zunächst nur
+die drei biologischen Wiederholungen. Nur wenn Replikat 1, 2 und 3 wirklich
+dieselben gepaarten Versuchstage, Pflanzen oder Blöcke über alle Gruppen hinweg
+kennzeichnen, darf `deseq_covariates = "replicate"` gesetzt werden. Die Pipeline
+prüft dann automatisch, ob das Modell noch schätzbar oder vollständig
+konfundiert ist.
+
+RUV-Faktoren sind nicht enthalten. RUV ist keine Information, die zuverlässig
+aus einem FASTQ-Dateinamen abgeleitet werden kann, und benötigt geeignete
+Negativkontrollgene oder eine begründete Replikatstruktur. Unbelegte versteckte
+Faktoren könnten echte Virus- oder Mutanteneffekte entfernen. Pool- und
+`S`-Nummern werden deshalb ebenfalls nicht automatisch als Batchvariablen
+modelliert: Pool ist in diesen Namen an Versuchsgruppen gekoppelt und die
+`S`-Nummer ist für jede Library eindeutig.
 
 `05_filter_human.R` erzeugt zwei verwertbare Ergebnisse: Es schreibt FASTQ-Paare,
 bei denen beide Mates auf GRCh38 ungemappt sind, für die Virus-Analyse, und
@@ -129,7 +195,8 @@ die ursprünglichen Reads in `data/raw/` bleiben unverändert.
 `09_featurecounts.R` erzeugt daraus `results/counts/human_gene_counts.txt` (GTF)
 und `results/counts/virus_gene_counts.txt` (SAF). `10_deseq2.R` exportiert die
 vollständigen Rohmatrizen `human_raw_counts_all_samples.tsv` und
-`virus_raw_counts_all_samples.tsv` und führt zwei getrennte DESeq2-Zweige aus:
+`virus_raw_counts_all_samples.tsv`. Beide Matrizen enthalten alle 24 Libraries,
+einschließlich der Mock-Samples. Danach laufen zwei getrennte DESeq2-Zweige:
 
 - `results/deseq2/human/`: Host-DE mit allen vier Bedingungen; WT, UBM2 und UBM5
   werden jeweils gegen `mock_infected` sowie zusätzlich UBM2/UBM5 gegen WT
